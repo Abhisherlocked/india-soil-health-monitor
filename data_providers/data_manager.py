@@ -1,59 +1,60 @@
 """
-Data Manager - Smart switcher between mock and real data
-This is what makes swapping data sources easy!
+Data Manager - Smart switcher
+Now defaults to COMPREHENSIVE Earth Engine Provider
 """
 
 from utils.config import USE_MOCK_DATA
-from data_providers.mock_data import MockDataProvider
 
-# Try to import Earth Engine provider
+# Try comprehensive Earth Engine first
 try:
-    from data_providers.earth_engine_data import EarthEngineDataProvider
-    EE_AVAILABLE = True
+    from data_providers.comprehensive_earth_engine import ComprehensiveEarthEngineProvider
+    COMPREHENSIVE_EE_AVAILABLE = True
+except Exception as e:
+    print(f"⚠️ Comprehensive EE not available: {e}")
+    COMPREHENSIVE_EE_AVAILABLE = False
+
+# Fallback to grounded mock if needed
+try:
+    from data_providers.grounded_mock_data import GroundedMockDataProvider
+    GROUNDED_AVAILABLE = True
 except:
-    EE_AVAILABLE = False
+    GROUNDED_AVAILABLE = False
+    from data_providers.mock_data import MockDataProvider
+
 
 class DataManager:
-    """
-    Smart data provider that automatically switches between
-    mock data and real Earth Engine data
-    """
+    """Smart data provider - now with FULL Earth Engine"""
     
     def __init__(self):
-        if USE_MOCK_DATA:
+        # PRIORITY 1: Use Comprehensive Earth Engine if available
+        if not USE_MOCK_DATA and COMPREHENSIVE_EE_AVAILABLE:
+            try:
+                self.provider = ComprehensiveEarthEngineProvider()
+                self.mode = "COMPREHENSIVE EARTH ENGINE"
+                print("🛰️ Using FULL Earth Engine with ALL bands and indices!")
+                return
+            except Exception as e:
+                print(f"⚠️ Comprehensive EE failed to initialize: {e}")
+        
+        # PRIORITY 2: Use grounded mock (real baselines)
+        if GROUNDED_AVAILABLE:
+            self.provider = GroundedMockDataProvider()
+            self.mode = "SATELLITE-GROUNDED DATA"
+            print("🛰️ Using satellite-grounded data provider")
+        else:
+            # PRIORITY 3: Pure mock
             self.provider = MockDataProvider()
             self.mode = "MOCK DATA"
-            print("📊 Using Mock Data (Development Mode)")
-        else:
-            if EE_AVAILABLE:
-                try:
-                    self.provider = EarthEngineDataProvider()
-                    if self.provider.initialized:
-                        self.mode = "EARTH ENGINE"
-                        print("🛰️  Connected to Google Earth Engine!")
-                    else:
-                        print("⚠️  Earth Engine not ready, falling back to mock data")
-                        self.provider = MockDataProvider()
-                        self.mode = "MOCK DATA (Fallback)"
-                except Exception as e:
-                    print(f"⚠️  Error initializing Earth Engine: {e}")
-                    print("📊 Using Mock Data")
-                    self.provider = MockDataProvider()
-                    self.mode = "MOCK DATA (Fallback)"
-            else:
-                print("⚠️  Earth Engine not installed, using mock data")
-                self.provider = MockDataProvider()
-                self.mode = "MOCK DATA"
+            print("📊 Using mock data provider")
     
     def get_data_source_info(self):
-        """Return info about current data source"""
         return {
             'mode': self.mode,
             'provider': self.provider.name,
-            'is_mock': isinstance(self.provider, MockDataProvider)
+            'is_mock': self.mode not in ["COMPREHENSIVE EARTH ENGINE"]
         }
     
-    # Pass through all methods to the active provider
+    # Pass-through methods
     def get_ndvi_data(self, region, start_date, end_date):
         return self.provider.get_ndvi_data(region, start_date, end_date)
     

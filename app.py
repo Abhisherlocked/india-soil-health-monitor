@@ -70,12 +70,38 @@ data_manager = get_data_manager()
 st.markdown(f'<div class="main-header">🌱 {PROJECT_NAME}</div>', unsafe_allow_html=True)
 st.markdown(f'<div class="sub-header">{PROJECT_DESCRIPTION}</div>', unsafe_allow_html=True)
 
-# Data source info
+# Data source info with detailed metadata
 data_source = data_manager.get_data_source_info()
-if data_source['is_mock']:
-    st.info(f"📊 **Demo Mode**: Currently using simulated data for demonstration. Real satellite data will be available once Google Earth Engine access is approved.")
-else:
-    st.success(f"🛰️ **Live Data**: Connected to {data_source['provider']}")
+
+# Try to get provider-specific metadata if available
+try:
+    provider_info = data_manager.provider.get_data_source_info()
+    
+    if provider_info.get('earth_engine_available') and provider_info.get('last_fetch_time'):
+        # Real satellite data is being used!
+        st.success(f"""
+        🛰️ **Live Satellite Data Active**
+        - **Source**: {provider_info.get('last_fetch_source', 'Sentinel-2')}
+        - **Last Updated**: {provider_info.get('last_fetch_time')}
+        - **Status**: Using real Earth Engine baselines with seasonal modeling
+        """)
+    elif provider_info.get('earth_engine_available'):
+        st.info(f"""
+        🛰️ **Earth Engine Connected** (Fetching baseline data...)
+        - Real satellite data will be displayed once baseline is fetched
+        """)
+    else:
+        st.warning(f"""
+        📊 **Demo Mode** - Using Estimated Baselines
+        - Earth Engine connection unavailable
+        - Data based on regional ecological estimates
+        """)
+except:
+    # Fallback to original display
+    if data_source['is_mock']:
+        st.info(f"📊 **Demo Mode**: Currently using simulated data for demonstration.")
+    else:
+        st.success(f"🛰️ **Live Data**: Connected to {data_source['provider']}")
 
 # Sidebar controls
 st.sidebar.header("⚙️ Analysis Settings")
@@ -140,10 +166,18 @@ with st.sidebar.expander("🍄 About Funga & Soil Health"):
 # Main content area
 tab1, tab2, tab3, tab4 = st.tabs(["📊 Overview", "📈 Trends", "🗺️ Spatial View", "📋 Report"])
 
-# Fetch data
-with st.spinner("Analyzing satellite data..."):
-    assessment = data_manager.assess_soil_health(
-        selected_region,
+# Fetch data with caching
+@st.cache_data(ttl=3600)  # Cache for 1 hour
+def get_assessment(region_name, start, end):
+    return data_manager.assess_soil_health(
+        REGIONS[region_name],
+        start,
+        end
+    )
+
+with st.spinner("🛰️ Fetching satellite baseline data..."):
+    assessment = get_assessment(
+        region_name,
         start_date.strftime('%Y-%m-%d'),
         end_date.strftime('%Y-%m-%d')
     )
@@ -202,10 +236,26 @@ with tab1:
     else:
         st.warning(f"⚠️ **Soil Health Concerns**: The {region_name} region shows signs of ecosystem stress. Conservation interventions could help restore soil vitality.")
     
+    # Show data source for this analysis
+    indices_data = assessment['data']
+    if 'ndvi' in indices_data:
+        ndvi_info = indices_data['ndvi']
+        if ndvi_info.get('is_real_satellite'):
+            st.success(f"""
+            ✅ **This analysis uses real Sentinel-2 satellite data**
+            - Baseline NDVI: {ndvi_info.get('baseline', 'N/A'):.3f}
+            - Fetched: {ndvi_info.get('fetch_time', 'Just now')}
+            - Time series generated from real baseline with seasonal modeling
+            """)
+        else:
+            st.info(f"""
+            ℹ️ **Using estimated baseline for this region**
+            - Baseline NDVI: {ndvi_info.get('baseline', 'N/A'):.3f}
+            - Source: {ndvi_info.get('data_source', 'Regional estimate')}
+            """)
+    
     # Current status visualization
     st.subheader("Current Vegetation Indices")
-    
-    indices_data = assessment['data']
     
     # Create gauge charts for current values
     col1, col2, col3 = st.columns(3)
@@ -385,62 +435,199 @@ with tab3:
     
     st.markdown("""
     Geographic distribution of vegetation health across the selected region.
-    Darker green indicates healthier vegetation (and likely healthier soil).
+    **Green = Healthy vegetation/soil** | **Yellow = Good** | **Orange = Moderate** | **Red = Degraded/Stressed**
+    
+    *Sampling follows actual terrain geography - mountains, plains, or plateau patterns.*
     """)
     
     # Get spatial data
-    with st.spinner("Generating spatial map..."):
+    with st.spinner("Generating realistic spatial map..."):
         spatial_data = data_manager.get_spatial_data(selected_region)
     
-    # Create map
-    m = folium.Map(
-        location=selected_region['center'],
-        zoom_start=6,
-        tiles='OpenStreetMap'
-    )
-    
-    # Add region boundary
-    folium.Rectangle(
-        bounds=[
-            [selected_region['south'], selected_region['west']],
-            [selected_region['north'], selected_region['east']]
-        ],
-        color='red',
-        fill=False,
-        weight=2,
-        popup=f"{region_name} Boundary"
-    ).add_to(m)
-    
-    # Add NDVI heatmap (simplified version)
-    # In real version, this would be a proper heatmap layer
-    st.map(
-        pd.DataFrame({
-            'lat': [selected_region['center'][0]],
-            'lon': [selected_region['center'][1]]
-        }),
-        zoom=5
-    )
-    
-    st.info("🗺️ **Note**: Full spatial heatmap visualization will be enhanced with Google Earth Engine data.")
-    
-    # Download spatial data option
-    if st.button("📥 Download Spatial Data (CSV)"):
-        # Create downloadable dataset
-        download_df = pd.DataFrame({
-            'latitude': spatial_data['lats'],
-            'longitude': spatial_data['lons'][:len(spatial_data['lats'])],  # Match lengths
-            'ndvi_sample': [spatial_data['ndvi_grid'][i][i] if i < len(spatial_data['ndvi_grid']) else 0 
-                           for i in range(len(spatial_data['lats']))]
-        })
+    # Check if we have the new format with spatial_points
+    if 'spatial_points' in spatial_data:
+        # New format: list of {lat, lon, ndvi} dicts
+        map_df = pd.DataFrame(spatial_data['spatial_points'])
+    else:
+        # Old format: convert grid to points
+        lats = spatial_data['lats']
+        lons = spatial_data['lons']
+        ndvi_grid = spatial_data['ndvi_grid']
         
-        csv = download_df.to_csv(index=False)
-        st.download_button(
-            label="Download CSV",
-            data=csv,
-            file_name=f"soil_health_{region_name}_{datetime.now().strftime('%Y%m%d')}.csv",
-            mime="text/csv"
+        heatmap_data = []
+        if isinstance(ndvi_grid[0], list):  # 2D grid
+            for i, lat in enumerate(lats):
+                for j, lon in enumerate(lons):
+                    if i < len(ndvi_grid) and j < len(ndvi_grid[i]):
+                        heatmap_data.append({'lat': lat, 'lon': lon, 'ndvi': ndvi_grid[i][j]})
+        else:  # Flat list
+            for lat, lon, ndvi in zip(lats, lons, ndvi_grid):
+                heatmap_data.append({'lat': lat, 'lon': lon, 'ndvi': ndvi})
+        
+        map_df = pd.DataFrame(heatmap_data)
+    
+    # Create two columns
+    col1, col2 = st.columns([3, 1])
+    
+    with col2:
+        st.subheader("Legend")
+        st.markdown("""
+        **NDVI Scale:**
+        - 🟢 0.7-1.0: Excellent
+        - 🟡 0.5-0.7: Good  
+        - 🟠 0.3-0.5: Moderate
+        - 🔴 0.0-0.3: Poor
+        """)
+        
+        # Regional statistics
+        avg_ndvi = map_df['ndvi'].mean()
+        max_ndvi = map_df['ndvi'].max()
+        min_ndvi = map_df['ndvi'].min()
+        std_ndvi = map_df['ndvi'].std()
+        
+        st.markdown("**Stats for Region:**")
+        st.metric("Average NDVI", f"{avg_ndvi:.3f}")
+        st.metric("Max NDVI", f"{max_ndvi:.3f}")
+        st.metric("Min NDVI", f"{min_ndvi:.3f}")
+        st.metric("Std Dev", f"{std_ndvi:.3f}")
+        
+        # Pixel count by category
+        excellent = len(map_df[map_df['ndvi'] >= 0.7])
+        good = len(map_df[(map_df['ndvi'] >= 0.5) & (map_df['ndvi'] < 0.7)])
+        moderate = len(map_df[(map_df['ndvi'] >= 0.3) & (map_df['ndvi'] < 0.5)])
+        poor = len(map_df[map_df['ndvi'] < 0.3])
+        total = len(map_df)
+        
+        st.markdown("---")
+        st.markdown("**Area Distribution:**")
+        st.markdown(f"🟢 Excellent: {excellent/total*100:.1f}%")
+        st.markdown(f"🟡 Good: {good/total*100:.1f}%")
+        st.markdown(f"🟠 Moderate: {moderate/total*100:.1f}%")
+        st.markdown(f"🔴 Poor: {poor/total*100:.1f}%")
+        
+        # Terrain info if available
+        terrain = selected_region.get('terrain_type', 'Unknown')
+        st.markdown("---")
+        st.markdown(f"**Terrain Type:** {terrain.replace('_', ' ').title()}")
+    
+    with col1:
+        # Create SMOOTH density heatmap
+        fig = px.density_mapbox(
+            map_df,
+            lat='lat',
+            lon='lon',
+            z='ndvi',
+            radius=20,  # Adjusted for better blending
+            zoom=5.5,
+            center={"lat": selected_region['center'][0], "lon": selected_region['center'][1]},
+            mapbox_style="open-street-map",
+            color_continuous_scale=[
+                [0, '#8B0000'],      # Dark red
+                [0.15, '#FF0000'],   # Red  
+                [0.375, '#FF8C00'],  # Orange
+                [0.625, '#FFD700'],  # Gold
+                [0.8, '#90EE90'],    # Light green
+                [1.0, '#228B22']     # Forest green
+            ],
+            range_color=[0, 1],
+            opacity=0.6,
+            title=f"Vegetation Health Heatmap - {region_name}",
+            labels={'ndvi': 'NDVI'}
         )
-
+        
+        fig.update_layout(
+            height=650,
+            margin={"r":0,"t":50,"l":0,"b":0},
+            coloraxis_colorbar=dict(
+                title="NDVI",
+                thickness=20,
+                len=0.7,
+                tickvals=[0.15, 0.4, 0.6, 0.85],
+                ticktext=["Poor", "Moderate", "Good", "Excellent"]
+            )
+        )
+        
+        st.plotly_chart(fig, use_container_width=True)
+    
+    st.markdown("---")
+    
+    # Interpretation based on data and terrain
+    terrain_type = selected_region.get('terrain_type', 'mixed')
+    
+    if avg_ndvi >= 0.7:
+        st.success(f"""
+        ✅ **Excellent Regional Health**
+        The {region_name} region ({terrain_type.replace('_', ' ')}) shows predominantly healthy vegetation (avg NDVI: {avg_ndvi:.3f}), 
+        with {excellent/total*100:.1f}% of the area in excellent condition. Strong soil fungal networks likely present.
+        """)
+    elif avg_ndvi >= 0.5:
+        st.info(f"""
+        ℹ️ **Good Regional Health**
+        The {region_name} region shows good overall vegetation health (avg NDVI: {avg_ndvi:.3f}). 
+        Focus conservation efforts on the {poor/total*100:.1f}% of area showing stress (red zones).
+        """)
+    elif avg_ndvi >= 0.3:
+        st.warning(f"""
+        ⚠️ **Moderate Regional Health - Intervention Recommended**
+        The {region_name} region shows moderate vegetation health (avg NDVI: {avg_ndvi:.3f}). 
+        {(moderate+poor)/total*100:.1f}% of the area needs soil restoration interventions.
+        """)
+    else:
+        st.error(f"""
+        🚨 **Regional Stress Detected**
+        The {region_name} region shows significant vegetation stress (avg NDVI: {avg_ndvi:.3f}). 
+        Urgent soil restoration needed in {poor/total*100:.1f}% of the area.
+        """)
+    
+    # Show key areas if available
+    if 'key_areas' in selected_region:
+        with st.expander("🗺️ View Key Monitoring Areas"):
+            st.markdown(f"**Important ecological areas in {region_name}:**")
+            for area in selected_region['key_areas']:
+                st.markdown(f"- **{area['name']}**: {area['lat']:.2f}°N, {area['lon']:.2f}°E")
+    
+    # Download options
+    st.subheader("Export Data")
+    
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        if st.button("📥 Download Spatial Data (CSV)"):
+            csv = map_df.to_csv(index=False)
+            st.download_button(
+                label="Download CSV",
+                data=csv,
+                file_name=f"soil_health_spatial_{region_name}_{datetime.now().strftime('%Y%m%d')}.csv",
+                mime="text/csv"
+            )
+    
+    with col2:
+        if st.button("📊 Download Summary Stats (JSON)"):
+            summary = {
+                'region': region_name,
+                'terrain_type': terrain_type,
+                'date': datetime.now().strftime('%Y-%m-%d'),
+                'average_ndvi': float(avg_ndvi),
+                'std_ndvi': float(std_ndvi),
+                'max_ndvi': float(max_ndvi),
+                'min_ndvi': float(min_ndvi),
+                'area_distribution': {
+                    'excellent_pct': float(excellent/total*100),
+                    'good_pct': float(good/total*100),
+                    'moderate_pct': float(moderate/total*100),
+                    'poor_pct': float(poor/total*100)
+                },
+                'total_sample_points': len(map_df)
+            }
+            import json
+            json_str = json.dumps(summary, indent=2)
+            st.download_button(
+                label="Download JSON",
+                data=json_str,
+                file_name=f"summary_{region_name}_{datetime.now().strftime('%Y%m%d')}.json",
+                mime="application/json"
+            )
+        
 # TAB 4: Report
 with tab4:
     st.header("Automated Soil Health Report")

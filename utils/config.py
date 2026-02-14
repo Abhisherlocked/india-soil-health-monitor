@@ -6,7 +6,7 @@ NOW WITH ACTUAL GEOGRAPHIC BOUNDARIES
 # ========================================
 # CHANGE THIS LINE WHEN EARTH ENGINE IS READY
 # ========================================
-USE_MOCK_DATA = False  # Set to False when Earth Engine approved
+USE_MOCK_DATA = True  # Set to False when Earth Engine approved
 # ========================================
 
 # Project settings
